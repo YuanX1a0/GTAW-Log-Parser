@@ -563,6 +563,8 @@ namespace Assistant.UI
             AutoTranslateCheckBox.Content = Strings.AutoTranslate;
             AIContextCheckBox.Content = Strings.EnableAIContextTranslation;
             AIContextHint.Text = Strings.EnableAIContextTranslationHint;
+            AIContextTokensLabel.Text = Strings.AIContextTokens;
+            UpdateContextTokenHint();
             AutoTranslateHotkeyLabel.Content = Strings.AutoTranslateHotkey;
             ShowGameToastsCheckBox.Content = Strings.ShowGameToasts;
             SettingsPageTranslationCheckBox.Content = Strings.SettingsPageTranslation;
@@ -993,6 +995,10 @@ namespace Assistant.UI
             TranslationDisplayModeList.Items.Add(Strings.TranslationDisplayAppend);
             TranslationDisplayModeList.Items.Add(Strings.TranslationDisplayReplace);
 
+            AIContextTokensList.Items.Clear();
+            foreach (int tokens in new[] { 2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144 })
+                AIContextTokensList.Items.Add(tokens.ToString());
+
             SendSourceLanguageList.Items.Clear();
             SendSourceLanguageList.Items.Add(Strings.SourceLanguageAuto);
             foreach (KeyValuePair<string, string> pair in TranslationController.TargetLanguages)
@@ -1113,6 +1119,9 @@ namespace Assistant.UI
             ShowGameToastsCheckBox.Unchecked += saveRouted;
             SettingsPageTranslationCheckBox.Checked += saveRouted;
             SettingsPageTranslationCheckBox.Unchecked += saveRouted;
+            AIContextTokensList.SelectionChanged += saveSelection;
+            HookEditableModelCombo(AIContextTokensList);
+            AIContextTokensList.LostKeyboardFocus += AIContextTokensList_LostKeyboardFocus;
 
             SendTranslationEnabled.Checked += saveRouted;
             SendTranslationEnabled.Unchecked += saveRouted;
@@ -1315,6 +1324,7 @@ namespace Assistant.UI
                             _updatingModelList = false;
                         }
                         TranslationController.LogEvent("翻译", "模型列表已更新（" + provider + "，" + request.Endpoint + "）：" + merged.Count + " 个模型");
+                        UpdateContextTokenHint();
                     }
                     catch (Exception ex)
                     {
@@ -1425,6 +1435,11 @@ namespace Assistant.UI
             Properties.Settings.Default.ShowGameToasts = ShowGameToastsCheckBox.IsChecked == true;
             Properties.Settings.Default.SettingsPageTranslation = SettingsPageTranslationCheckBox.IsChecked == true;
             Properties.Settings.Default.EnableAIContextTranslation = AIContextCheckBox.IsChecked == true;
+            int aiContextTokens;
+            if (int.TryParse((AIContextTokensList.Text ?? string.Empty).Trim(), out aiContextTokens)
+                && aiContextTokens >= TranslationController.MinChatContextTokens
+                && aiContextTokens <= TranslationController.MaxChatContextTokens)
+                Properties.Settings.Default.AIContextTokens = aiContextTokens;
             Properties.Settings.Default.AutoTranslateHotkey = string.IsNullOrEmpty(autoHotkey) ? "Ctrl+Shift+F9" : autoHotkey;
             Properties.Settings.Default.SendTranslationEnabled = SendTranslationEnabled.IsChecked == true;
             Properties.Settings.Default.EnableManualTranslate = EnableManualTranslateCheckBox.IsChecked == true;
@@ -1506,6 +1521,7 @@ namespace Assistant.UI
             TranslationBulkHotkeyBox.Text = Properties.Settings.Default.TranslationBulkHotkey;
             AutoTranslateCheckBox.IsChecked = Properties.Settings.Default.AutoTranslate;
             AIContextCheckBox.IsChecked = Properties.Settings.Default.EnableAIContextTranslation;
+            AIContextTokensList.Text = TranslationController.ChatContextTokenLimit.ToString();
             AutoTranslateHotkeyBox.Text = Properties.Settings.Default.AutoTranslateHotkey;
             ShowGameToastsCheckBox.IsChecked = Properties.Settings.Default.ShowGameToasts;
             SettingsPageTranslationCheckBox.IsChecked = Properties.Settings.Default.SettingsPageTranslation;
@@ -1513,6 +1529,7 @@ namespace Assistant.UI
             UpdateSendTranslationState();
             UpdateSendProviderState();
             _loadingTranslationSettings = false;
+            UpdateContextTokenHint();
 
             // Refresh the model lists once at startup so saved API keys are
             // applied against the account's real model list right away.
@@ -1966,6 +1983,8 @@ namespace Assistant.UI
             if (_loadingTranslationSettings)
                 return;
             FillEndpointFromProvider(CustomProviderList, CustomEndpointBox);
+            ApplyPresetDefaultModel(CustomProviderList, CustomModelList);
+            UpdateContextTokenHint();
             SaveTranslationSettings();
             InvalidateModelCache("Custom");
             ScheduleModelRefresh("Custom");
@@ -1976,6 +1995,7 @@ namespace Assistant.UI
             if (_loadingTranslationSettings)
                 return;
             FillEndpointFromProvider(SendCustomProviderList, SendCustomEndpointBox);
+            ApplyPresetDefaultModel(SendCustomProviderList, SendCustomModelList);
             SaveTranslationSettings();
             InvalidateModelCache("SendCustom");
             ScheduleModelRefresh("SendCustom");
@@ -1986,6 +2006,17 @@ namespace Assistant.UI
             TranslationController.AiProviderPreset preset = FindPreset(combo.SelectedItem as string);
             if (preset != null && !string.IsNullOrWhiteSpace(preset.Endpoint))
                 endpointBox.Text = preset.Endpoint;
+        }
+
+        /// <summary>
+        /// Picks the preset's suggested model (currently only the free
+        /// Bilibili Index-Translate service) when its provider is selected.
+        /// </summary>
+        private static void ApplyPresetDefaultModel(ComboBox providerCombo, ComboBox modelCombo)
+        {
+            TranslationController.AiProviderPreset preset = FindPreset(providerCombo.SelectedItem as string);
+            if (preset != null && !string.IsNullOrWhiteSpace(preset.DefaultModel))
+                modelCombo.Text = preset.DefaultModel;
         }
 
         private static TranslationController.AiProviderPreset FindPreset(string name)
@@ -2227,6 +2258,7 @@ namespace Assistant.UI
             else provider = "未知";
 
             TranslationController.LogEvent("翻译", "已切换" + provider + "翻译模型：" + (combo.SelectedItem ?? string.Empty));
+            UpdateContextTokenHint();
         }
 
         /// <summary>
@@ -2421,6 +2453,7 @@ namespace Assistant.UI
             CustomModelRow.Visibility = ToVisibility(custom);
             ZoomApiKeyRow.Visibility = ToVisibility(zoom);
             TranslationStyleRow.Visibility = ToVisibility(deepSeek || doubao || custom);
+            UpdateContextTokenHint();
         }
 
         /// <summary>
@@ -2455,6 +2488,38 @@ namespace Assistant.UI
                 if (AIContextCheckBox.IsChecked != true)
                     TranslationController.ClearChatContext();
             }
+        }
+
+        /// <summary>
+        /// Normalises the typed context token count to the stored (clamped)
+        /// value when the box loses focus.
+        /// </summary>
+        private void AIContextTokensList_LostKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e)
+        {
+            if (_loadingTranslationSettings)
+                return;
+            AIContextTokensList.Text = TranslationController.ChatContextTokenLimit.ToString();
+            UpdateContextTokenHint();
+        }
+
+        /// <summary>
+        /// Shows the selected model's advertised context limit (from the
+        /// /v1/models metadata) next to the context token box, or the generic
+        /// 256–262144 range when the limit is unknown.
+        /// </summary>
+        private void UpdateContextTokenHint()
+        {
+            if (AIContextTokensLimitHint == null)
+                return;
+            int index = TranslationProviderList.SelectedIndex;
+            string model = null;
+            if (index == 1) model = DeepSeekModelList.Text;
+            else if (index == 3) model = DoubaoModelList.Text;
+            else if (index == 4) model = CustomModelList.Text;
+            int limit = TranslationController.GetModelContextTokenLimit(model);
+            AIContextTokensLimitHint.Text = limit > 0
+                ? string.Format(Strings.AIContextModelLimit, limit.ToString("N0", CultureInfo.InvariantCulture))
+                : Strings.AIContextTokensRange;
         }
 
         /// <summary>

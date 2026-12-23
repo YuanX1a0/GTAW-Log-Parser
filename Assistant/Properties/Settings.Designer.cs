@@ -1123,5 +1123,17 @@ namespace Assistant.Properties {
                 this["EnableAIContextTranslation"] = value;
             }
         }
+        
+        [global::System.Configuration.UserScopedSettingAttribute()]
+        [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
+        [global::System.Configuration.DefaultSettingValueAttribute("4096")]
+        public int AIContextTokens {
+            get {
+                return ((int)(this["AIContextTokens"]));
+            }
+            set {
+                this["AIContextTokens"] = value;
+            }
+        }
     }
 }

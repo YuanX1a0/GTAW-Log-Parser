@@ -15,6 +15,11 @@ namespace Assistant
     {
         private static bool startMinimized;
         private static bool isRestarted;
+        // Kept for the whole process lifetime: if the mutex were only a local
+        // variable it could be garbage-collected and released, letting a
+        // second copy of the assistant start (two hooks = two "T:" markers
+        // and flickering translations).
+        private static Mutex singleInstanceMutex;
 
         /// <summary>
         /// Initializes the application window
@@ -44,7 +49,7 @@ namespace Assistant
 
             // Make sure only one instance is running
             // if the application is not currently restarting
-            Mutex mutex = new Mutex(true, "GTAWChatLogAssistant", out bool isUnique);
+            singleInstanceMutex = new Mutex(true, "GTAWChatLogAssistant", out bool isUnique);
             if (!isUnique && !isRestarted)
             {
                 MessageBox.Show(Localization.Strings.OtherInstanceRunning, Localization.Strings.Error, MessageBoxButton.OK, MessageBoxImage.Error);
@@ -85,7 +90,7 @@ namespace Assistant
 
             // Don't let the garbage
             // collector touch the Mutex
-            GC.KeepAlive(mutex);
+            GC.KeepAlive(singleInstanceMutex);
         }
 
         /// <summary>

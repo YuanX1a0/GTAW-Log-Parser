@@ -1059,6 +1059,24 @@ namespace Assistant.Localization {
             }
         }
 
+        internal static string AIContextTokens {
+            get {
+                return ResourceManager.GetString("AIContextTokens", resourceCulture);
+            }
+        }
+
+        internal static string AIContextTokensRange {
+            get {
+                return ResourceManager.GetString("AIContextTokensRange", resourceCulture);
+            }
+        }
+
+        internal static string AIContextModelLimit {
+            get {
+                return ResourceManager.GetString("AIContextModelLimit", resourceCulture);
+            }
+        }
+
         internal static string TranslationProviderDeepSeek {
             get {
                 return ResourceManager.GetString("TranslationProviderDeepSeek", resourceCulture);

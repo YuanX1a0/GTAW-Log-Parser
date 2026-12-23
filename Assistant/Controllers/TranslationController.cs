@@ -161,8 +161,142 @@ namespace Assistant.Controllers
         // system prompt so the model understands what was said before.
         private static readonly object ContextLock = new object();
         private static readonly List<string> ChatContextLines = new List<string>();
-        private const int MaxChatContextLines = 30;
-        private const int MaxChatContextLineLength = 200;
+        private const int MaxChatContextLineLength = 1000;
+        // Enough raw history to fill the largest supported budget (256K
+        // tokens) even when the chat lines are short.
+        private const int MaxBufferedChatContextLines = 20000;
+        public const int DefaultChatContextTokens = 4096;
+        public const int MinChatContextTokens = 256;
+        public const int MaxChatContextTokens = 262144;
+
+        /// <summary>
+        /// Token budget for the recent chat history fed to the model when AI
+        /// context translation is on. Configurable from 256 up to 262144
+        /// (the 256K window of models such as Index-Nailong).
+        /// </summary>
+        public static int ChatContextTokenLimit
+        {
+            get
+            {
+                int tokens = Assistant.Properties.Settings.Default.AIContextTokens;
+                if (tokens < MinChatContextTokens)
+                    tokens = DefaultChatContextTokens;
+                if (tokens > MaxChatContextTokens)
+                    tokens = MaxChatContextTokens;
+                return tokens;
+            }
+        }
+
+        /// <summary>Per-model context-window metadata reported by /models.</summary>
+        public sealed class ModelContextInfo
+        {
+            public int ContextLength;
+            public int MaxInputTokens;
+            public int MaxOutputTokens;
+        }
+
+        private static readonly Dictionary<string, ModelContextInfo> ModelContextInfos =
+            new Dictionary<string, ModelContextInfo>(StringComparer.OrdinalIgnoreCase);
+        private static readonly object ModelContextLock = new object();
+
+        private static int ReadModelIntField(Dictionary<string, object> item, string key)
+        {
+            object value;
+            if (!item.TryGetValue(key, out value) || value == null)
+                return 0;
+            if (value is int)
+                return (int)value;
+            if (value is long)
+            {
+                long l = (long)value;
+                return l > int.MaxValue ? int.MaxValue : (l < 0 ? 0 : (int)l);
+            }
+            if (value is double)
+            {
+                double d = (double)value;
+                return d > int.MaxValue ? int.MaxValue : (d < 0 ? 0 : (int)d);
+            }
+            int parsed;
+            return int.TryParse(value.ToString(), out parsed) ? parsed : 0;
+        }
+
+        private static void RecordModelContextInfo(Dictionary<string, object> item, string modelId)
+        {
+            ModelContextInfo info = new ModelContextInfo
+            {
+                ContextLength = ReadModelIntField(item, "context_length"),
+                MaxInputTokens = ReadModelIntField(item, "max_input_tokens"),
+                MaxOutputTokens = ReadModelIntField(item, "max_output_tokens")
+            };
+            if (info.ContextLength <= 0 && info.MaxInputTokens <= 0 && info.MaxOutputTokens <= 0)
+                return;
+            lock (ModelContextLock)
+                ModelContextInfos[modelId] = info;
+        }
+
+        /// <summary>Context window (input+output tokens) for a model, 0 if unknown.</summary>
+        public static int GetModelContextTokenLimit(string model)
+        {
+            if (string.IsNullOrWhiteSpace(model))
+                return 0;
+            lock (ModelContextLock)
+            {
+                ModelContextInfo info;
+                return ModelContextInfos.TryGetValue(model, out info) ? info.ContextLength : 0;
+            }
+        }
+
+        /// <summary>Maximum input tokens (context minus output) for a model, 0 if unknown.</summary>
+        public static int GetModelInputTokenLimit(string model)
+        {
+            if (string.IsNullOrWhiteSpace(model))
+                return 0;
+            lock (ModelContextLock)
+            {
+                ModelContextInfo info;
+                if (!ModelContextInfos.TryGetValue(model, out info))
+                    return 0;
+                return info.MaxInputTokens > 0 ? info.MaxInputTokens : info.ContextLength;
+            }
+        }
+
+        /// <summary>
+        /// Rough token estimate for mixed Chinese/English chat text: one token
+        /// per CJK character and one per four other characters.
+        /// </summary>
+        private static int EstimateTokens(string text)
+        {
+            if (string.IsNullOrEmpty(text))
+                return 0;
+            int cjk = 0;
+            for (int i = 0; i < text.Length; ++i)
+            {
+                char c = text[i];
+                if ((c >= 0x2E80 && c <= 0x9FFF) || (c >= 0xF900 && c <= 0xFAFF) || (c >= 0xFF00 && c <= 0xFFEF))
+                    ++cjk;
+            }
+            int other = text.Length - cjk;
+            return cjk + (other + 3) / 4;
+        }
+
+        /// <summary>
+        /// Token budget actually used for history. Never exceeds the selected
+        /// model's advertised max_input_tokens (leaving room for the prompt).
+        /// </summary>
+        private static int GetChatContextBudget(string model)
+        {
+            int budget = ChatContextTokenLimit;
+            int inputLimit = GetModelInputTokenLimit(model);
+            if (inputLimit > 0)
+            {
+                int safe = inputLimit - 1024;
+                if (safe < MinChatContextTokens)
+                    safe = inputLimit;
+                if (budget > safe)
+                    budget = safe;
+            }
+            return budget;
+        }
 
         /// <summary>
         /// Whether AI context translation is currently enabled in the settings.
@@ -187,7 +321,8 @@ namespace Assistant.Controllers
             lock (ContextLock)
             {
                 ChatContextLines.Add(line);
-                while (ChatContextLines.Count > MaxChatContextLines)
+                // Keep enough raw history for the largest context budget.
+                while (ChatContextLines.Count > MaxBufferedChatContextLines)
                     ChatContextLines.RemoveAt(0);
             }
         }
@@ -202,33 +337,77 @@ namespace Assistant.Controllers
         }
 
         /// <summary>
+        /// Returns the most recent chat lines that fit inside the token budget
+        /// (newest-first selection, returned in chronological order).
+        /// </summary>
+        private static List<string> SelectChatContextLines(string model)
+        {
+            List<string> selected = new List<string>();
+            int budget = GetChatContextBudget(model);
+            int used = 0;
+            lock (ContextLock)
+            {
+                for (int i = ChatContextLines.Count - 1; i >= 0; --i)
+                {
+                    string line = ChatContextLines[i];
+                    int tokens = EstimateTokens(line) + 1; // newline
+                    if (selected.Count > 0 && used + tokens > budget)
+                        break;
+                    selected.Add(line);
+                    used += tokens;
+                    if (used >= budget)
+                        break;
+                }
+            }
+            selected.Reverse();
+            return selected;
+        }
+
+        /// <summary>
         /// Returns a prompt fragment describing the recent chat history, or
         /// null when AI context translation is disabled or no history exists.
         /// The fragment tells the model to only use the history as context and
         /// never translate or repeat it.
         /// </summary>
-        private static string BuildChatContextFragment()
+        private static string BuildChatContextFragment(string model)
         {
             if (!Assistant.Properties.Settings.Default.EnableAIContextTranslation)
                 return null;
-            string joined;
-            lock (ContextLock)
-            {
-                if (ChatContextLines.Count == 0)
-                    return null;
-                joined = string.Join("\n", ChatContextLines);
-            }
-            return "\nRecent chat history for context (do NOT translate or repeat it, use it only to understand the current message):\n<history>\n" + joined + "\n</history>";
+            List<string> lines = SelectChatContextLines(model);
+            if (lines.Count == 0)
+                return null;
+            return "\nRecent chat history for context (do NOT translate or repeat it, use it only to understand the current message):\n<history>\n"
+                + string.Join("\n", lines) + "\n</history>";
         }
 
         /// <summary>
         /// Appends the recent chat history to the AI system prompt when the
         /// setting is on. Returns the prompt unchanged otherwise.
         /// </summary>
-        private static string AppendChatContext(string systemPrompt)
+        private static string AppendChatContext(string systemPrompt, string model)
         {
-            string fragment = BuildChatContextFragment();
+            string fragment = BuildChatContextFragment(model);
             return fragment == null ? systemPrompt : systemPrompt + fragment;
+        }
+
+        /// <summary>
+        /// Short hash of the exact history that will be sent, for the cache
+        /// key. Hashing keeps cache keys small even with a 256K-token history.
+        /// </summary>
+        private static string BuildChatContextSignature(string model)
+        {
+            List<string> lines = SelectChatContextLines(model);
+            if (lines.Count == 0)
+                return string.Empty;
+            string joined = string.Join("\n", lines);
+            using (SHA256 sha = SHA256.Create())
+            {
+                byte[] hash = sha.ComputeHash(Encoding.UTF8.GetBytes(joined));
+                StringBuilder sb = new StringBuilder(32);
+                for (int i = 0; i < 16; ++i)
+                    sb.Append(hash[i].ToString("x2"));
+                return sb.ToString();
+            }
         }
 
         /// <summary>
@@ -679,7 +858,10 @@ namespace Assistant.Controllers
             "qwen-flash",
             "qwen-max",
             "doubao-seed-2.0-lite",
-            "doubao-seed-2.0-pro"
+            "doubao-seed-2.0-pro",
+            "Index-Translate-35B-A3B",
+            "Index-Translate-9B",
+            "Index-Translate-2B"
         };
 
         /// <summary>
@@ -716,12 +898,14 @@ namespace Assistant.Controllers
             public string Name;
             public string Endpoint;
             public string Auth;
+            public string DefaultModel;
 
-            public AiProviderPreset(string name, string endpoint = null, string auth = "bearer")
+            public AiProviderPreset(string name, string endpoint = null, string auth = "bearer", string defaultModel = null)
             {
                 Name = name;
                 Endpoint = endpoint ?? string.Empty;
                 Auth = auth;
+                DefaultModel = defaultModel ?? string.Empty;
             }
         }
 
@@ -766,6 +950,7 @@ namespace Assistant.Controllers
             new AiProviderPreset("Bailing"),
             new AiProviderPreset("Baseten"),
             new AiProviderPreset("Berget.AI"),
+            new AiProviderPreset("Bilibili Index-Translate", "https://index-translate.bilibili.com/v1", "none", "Index-Translate-35B-A3B"),
             new AiProviderPreset("Blue Claw"),
             new AiProviderPreset("Cerebras", "https://api.cerebras.ai/v1"),
             new AiProviderPreset("Charm Hyper"),
@@ -979,10 +1164,9 @@ namespace Assistant.Controllers
                 // When AI context translation is on, the chat history is part
                 // of the request, so it must be part of the cache key too or
                 // stale (context-free) answers would be served from the cache.
-                string joined;
-                lock (ContextLock)
-                    joined = string.Join("\n", ChatContextLines);
-                contextSignature = "|ctx:" + NormalizeCacheKey(joined);
+                // Only a short hash is stored so a 256K-token history does not
+                // make every cache key megabytes long.
+                contextSignature = "|ctx:" + BuildChatContextSignature(model);
             }
             string cacheKey = "p:" + (provider ?? string.Empty) + "|e:" + (endpoint ?? string.Empty) + "|s:" + (sourceLanguage ?? string.Empty) + "|t:" + (targetLanguage ?? string.Empty)
                 + "|m:" + (model ?? string.Empty) + "|y:" + (style ?? string.Empty) + "|r:" + (reasoningSpeed ?? string.Empty) + "|q:" + (prompt ?? string.Empty) + contextSignature + "|" + normalizedText;
@@ -1208,7 +1392,7 @@ namespace Assistant.Controllers
                     ? "Use a formal, polite and proper tone."
                     : "Use a literary, written and refined tone.";
             string systemPrompt = "You are a chat translator. " + sourceNote + " Translate the user's message into " + languageName + " (" + targetLanguage + "). Output only the translation without any explanations or quotes. Never translate or alter the GTB placeholder tokens. Never translate proper names, player names, place names, brand names, group names or common abbreviations (e.g. OOC, LFG, EMS, SASP); keep them exactly as written. Keep the overall meaning and tone of the original message. " + styleNote;
-            systemPrompt = AppendChatContext(systemPrompt);
+            systemPrompt = AppendChatContext(systemPrompt, model);
             if (!string.IsNullOrWhiteSpace(prompt))
                 systemPrompt += " " + prompt.Trim();
             Dictionary<string, object> payloadDict = new Dictionary<string, object>
@@ -1344,11 +1528,14 @@ namespace Assistant.Controllers
         {
             if (string.IsNullOrWhiteSpace(text))
                 return string.Empty;
-            if (string.IsNullOrWhiteSpace(apiKey))
-                throw new InvalidOperationException("API key is missing.");
             if (string.IsNullOrWhiteSpace(endpoint))
                 throw new InvalidOperationException("Endpoint is missing.");
             string baseUrl = endpoint.TrimEnd('/');
+            // The Bilibili Index-Translate public endpoint works without an
+            // API key, so don't require one there.
+            bool keyless = IsKeylessEndpoint(baseUrl);
+            if (string.IsNullOrWhiteSpace(apiKey) && !keyless)
+                throw new InvalidOperationException("API key is missing.");
             if (baseUrl.IndexOf("api.anthropic.com", StringComparison.OrdinalIgnoreCase) >= 0)
                 return TranslateWithAnthropic(text, targetLanguage, sourceLanguage, apiKey, model, prompt, style);
             if (string.IsNullOrWhiteSpace(model))
@@ -1357,6 +1544,16 @@ namespace Assistant.Controllers
             if (baseUrl.IndexOf("generativelanguage.googleapis.com", StringComparison.OrdinalIgnoreCase) >= 0)
                 chatUrl += "?key=" + Uri.EscapeDataString(apiKey);
             return PostOpenAiCompatible(chatUrl, text, targetLanguage, sourceLanguage, apiKey, model, prompt, style);
+        }
+
+        /// <summary>
+        /// Whether an endpoint is a known free/anonymous service that accepts
+        /// OpenAI-compatible requests without an API key.
+        /// </summary>
+        private static bool IsKeylessEndpoint(string endpoint)
+        {
+            return !string.IsNullOrWhiteSpace(endpoint)
+                && endpoint.IndexOf("index-translate.bilibili.com", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
         /// <summary>
@@ -1385,7 +1582,7 @@ namespace Assistant.Controllers
                     ? "Use a formal, polite and proper tone."
                     : "Use a literary, written and refined tone.";
             string systemPrompt = "You are a chat translator. " + sourceNote + " Translate the user's message into " + languageName + " (" + targetLanguage + "). Output only the translation without any explanations or quotes. Never translate or alter the GTB placeholder tokens. Never translate proper names, player names, place names, brand names, group names or common abbreviations (e.g. OOC, LFG, EMS, SASP); keep them exactly as written. Keep the overall meaning and tone of the original message. " + styleNote;
-            systemPrompt = AppendChatContext(systemPrompt);
+            systemPrompt = AppendChatContext(systemPrompt, model);
             if (!string.IsNullOrWhiteSpace(prompt))
                 systemPrompt += " " + prompt.Trim();
 
@@ -1465,6 +1662,8 @@ namespace Assistant.Controllers
                     return null;
                 }
                 string baseUrl = endpoint.TrimEnd('/');
+                if (IsKeylessEndpoint(baseUrl))
+                    auth = "none"; // Bilibili Index-Translate needs no API key
                 if (baseUrl.IndexOf("api.openai.com", StringComparison.OrdinalIgnoreCase) >= 0
                     && !string.IsNullOrWhiteSpace(apiKey)
                     && !apiKey.StartsWith("sk-proj-", StringComparison.OrdinalIgnoreCase))
@@ -1513,7 +1712,7 @@ namespace Assistant.Controllers
                 request.Headers["x-api-key"] = apiKey;
                 request.Headers["anthropic-version"] = "2023-06-01";
             }
-            else if (!string.IsNullOrWhiteSpace(apiKey))
+            else if (!string.IsNullOrWhiteSpace(apiKey) && !string.Equals(auth, "none", StringComparison.OrdinalIgnoreCase))
                 request.Headers["Authorization"] = "Bearer " + apiKey;
 
             string responseJson;
@@ -1532,6 +1731,7 @@ namespace Assistant.Controllers
                         && !string.IsNullOrWhiteSpace(id))
                     {
                         models.Add(id);
+                        RecordModelContextInfo(item, id);
                     }
                 }
             }
@@ -1704,7 +1904,7 @@ namespace Assistant.Controllers
                     ? "Use a formal, polite and proper tone."
                     : "Use a literary, written and refined tone.";
             string systemPrompt = "You are a chat translator. " + sourceNote + " Translate the user's message into " + languageName + " (" + targetLanguage + "). Output only the translation without any explanations or quotes. Never translate or alter the GTB placeholder tokens. Never translate proper names, player names, place names, brand names, group names or common abbreviations (e.g. OOC, LFG, EMS, SASP); keep them exactly as written. Keep the overall meaning and tone of the original message. " + styleNote;
-            systemPrompt = AppendChatContext(systemPrompt);
+            systemPrompt = AppendChatContext(systemPrompt, model);
             if (!string.IsNullOrWhiteSpace(prompt))
                 systemPrompt += " " + prompt.Trim();
 
@@ -1870,7 +2070,9 @@ namespace Assistant.Controllers
                 request.ContentType = "application/json";
                 request.UserAgent = "Mozilla/5.0";
                 request.Timeout = 30000;
-                if (!string.IsNullOrWhiteSpace(apiKey))
+                // Keyless services (Bilibili Index-Translate) must never receive
+                // the API key left over from another provider.
+                if (!string.IsNullOrWhiteSpace(apiKey) && !IsKeylessEndpoint(url))
                     request.Headers["Authorization"] = "Bearer " + apiKey;
 
                 byte[] body = Encoding.UTF8.GetBytes(payload);
