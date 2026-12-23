@@ -1135,5 +1135,29 @@ namespace Assistant.Properties {
                 this["AIContextTokens"] = value;
             }
         }
+        
+        [global::System.Configuration.UserScopedSettingAttribute()]
+        [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
+        [global::System.Configuration.DefaultSettingValueAttribute("Index-Translate-35B-A3B")]
+        public string IndexModel {
+            get {
+                return ((string)(this["IndexModel"]));
+            }
+            set {
+                this["IndexModel"] = value;
+            }
+        }
+        
+        [global::System.Configuration.UserScopedSettingAttribute()]
+        [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
+        [global::System.Configuration.DefaultSettingValueAttribute("Index-Translate-35B-A3B")]
+        public string SendIndexModel {
+            get {
+                return ((string)(this["SendIndexModel"]));
+            }
+            set {
+                this["SendIndexModel"] = value;
+            }
+        }
     }
 }

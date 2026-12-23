@@ -447,6 +447,12 @@ namespace Assistant.UI
 
         private System.Windows.Threading.DispatcherTimer _realtimeLogTimer;
 
+        // Incremental real-time log state. We append only new bytes instead of
+        // rebuilding the whole TextBox every second, which keeps the UI smooth
+        // once the log grows large.
+        private long _realtimeLogLastLength = -1;
+        private const int MaxRealtimeLogLines = 1000;
+
         /// <summary>
         /// Starts a 1-second timer that refreshes the realtime log page
         /// while it is visible
@@ -473,19 +479,86 @@ namespace Assistant.UI
         {
             try
             {
-                string content = File.Exists(TranslationController.AppLogPath)
-                    ? File.ReadAllText(TranslationController.AppLogPath, System.Text.Encoding.UTF8)
-                    : string.Empty;
-                if (RealtimeLogBox.Text != content)
+                string path = TranslationController.AppLogPath;
+                if (!File.Exists(path))
+                    return;
+
+                using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
                 {
-                    RealtimeLogBox.Text = content;
-                    RealtimeLogBox.CaretIndex = RealtimeLogBox.Text.Length;
-                    RealtimeLogBox.ScrollToEnd();
+                    long length = fs.Length;
+                    if (length == _realtimeLogLastLength)
+                        return;
+
+                    // Log was cleared/rotated: reload from the beginning.
+                    if (length < _realtimeLogLastLength || _realtimeLogLastLength < 0)
+                    {
+                        RealtimeLogBox.Text = string.Empty;
+                        _realtimeLogLastLength = 0;
+                    }
+
+                    if (length > _realtimeLogLastLength)
+                    {
+                        fs.Seek(_realtimeLogLastLength, SeekOrigin.Begin);
+                        using (StreamReader reader = new StreamReader(fs, System.Text.Encoding.UTF8))
+                        {
+                            string added = reader.ReadToEnd();
+                            if (!string.IsNullOrEmpty(added))
+                            {
+                                RealtimeLogBox.AppendText(added);
+                                RealtimeLogBox.CaretIndex = RealtimeLogBox.Text.Length;
+                                RealtimeLogBox.ScrollToEnd();
+                            }
+                        }
+                    }
+
+                    _realtimeLogLastLength = length;
+                    TrimRealtimeLogBox();
                 }
             }
             catch
             {
                 // The log file may be locked by another writer; retry on the next tick
+            }
+        }
+
+        /// <summary>
+        /// Keeps the realtime log box from growing without bound by trimming
+        /// the oldest lines once it exceeds MaxRealtimeLogLines.
+        /// </summary>
+        private void TrimRealtimeLogBox()
+        {
+            string text = RealtimeLogBox.Text;
+            if (string.IsNullOrEmpty(text))
+                return;
+
+            int lineCount = 1;
+            for (int i = 0; i < text.Length; ++i)
+                if (text[i] == '\n')
+                    ++lineCount;
+
+            if (lineCount <= MaxRealtimeLogLines)
+                return;
+
+            int remove = lineCount - MaxRealtimeLogLines;
+            int index = 0;
+            while (remove > 0 && index < text.Length)
+            {
+                int next = text.IndexOf('\n', index);
+                if (next < 0)
+                    break;
+                index = next + 1;
+                --remove;
+            }
+
+            if (index > 0 && index < text.Length)
+            {
+                RealtimeLogBox.Text = text.Substring(index);
+                RealtimeLogBox.CaretIndex = RealtimeLogBox.Text.Length;
+                RealtimeLogBox.ScrollToEnd();
+            }
+            else if (index >= text.Length)
+            {
+                RealtimeLogBox.Text = string.Empty;
             }
         }
 
@@ -499,7 +572,8 @@ namespace Assistant.UI
             try
             {
                 File.WriteAllText(TranslationController.AppLogPath, string.Empty);
-                RefreshRealtimeLog();
+                _realtimeLogLastLength = 0;
+                RealtimeLogBox.Text = string.Empty;
             }
             catch
             {
@@ -580,6 +654,7 @@ namespace Assistant.UI
             CustomProviderLabel.Content = Strings.CustomProvider;
             CustomApiKeyLabel.Content = Strings.CustomApiKey;
             CustomModelLabel.Content = Strings.CustomModel;
+            IndexModelLabel.Content = Strings.CustomModel;
             ZoomApiKeyLabel.Content = Strings.ZoomApiKey;
             TranslationDisplayModeLabel.Content = Strings.TranslationDisplayMode;
             EnableCacheLabel.Content = Strings.EnableTranslationCache;
@@ -602,6 +677,7 @@ namespace Assistant.UI
             SendCustomProviderLabel.Content = Strings.SendCustomProvider;
             SendCustomApiKeyLabel.Content = Strings.SendCustomApiKey;
             SendCustomModelLabel.Content = Strings.SendCustomModel;
+            SendIndexModelLabel.Content = Strings.CustomModel;
             SendZoomApiKeyLabel.Content = Strings.SendZoomApiKey;
             SendPromptLabel.Content = Strings.TranslationPrompt;
             TranslationPreset1.ToolTip = string.Format(Strings.TranslationPreset, 1);
@@ -982,6 +1058,7 @@ namespace Assistant.UI
             TranslationProviderList.Items.Add(Strings.TranslationProviderDoubao);
             TranslationProviderList.Items.Add(Strings.TranslationProviderCustom);
             TranslationProviderList.Items.Add(Strings.TranslationProviderZoom);
+            TranslationProviderList.Items.Add(Strings.TranslationProviderIndex);
 
             GoogleSourceList.Items.Clear();
             GoogleSourceList.Items.Add(Strings.GoogleSourceAuto);
@@ -1015,6 +1092,7 @@ namespace Assistant.UI
             SendProviderList.Items.Add(Strings.TranslationProviderDoubao);
             SendProviderList.Items.Add(Strings.TranslationProviderCustom);
             SendProviderList.Items.Add(Strings.TranslationProviderZoom);
+            SendProviderList.Items.Add(Strings.TranslationProviderIndex);
 
             SendModelList.Items.Clear();
             foreach (string model in TranslationController.DeepSeekModels)
@@ -1066,6 +1144,13 @@ namespace Assistant.UI
                 SendCustomModelList.Items.Add(name);
             }
 
+            IndexModelList.Items.Clear();
+            foreach (string model in TranslationController.IndexDefaultModels)
+                IndexModelList.Items.Add(model);
+            SendIndexModelList.Items.Clear();
+            foreach (string model in TranslationController.IndexDefaultModels)
+                SendIndexModelList.Items.Add(model);
+
             SubscribeImmediateSettings();
         }
 
@@ -1103,6 +1188,9 @@ namespace Assistant.UI
             CustomModelList.SelectionChanged += ModelSelectionChanged;
             HookEditableModelCombo(CustomModelList);
             CustomModelList.LostKeyboardFocus += EditableModelList_LostFocus;
+            IndexModelList.SelectionChanged += saveSelection;
+            IndexModelList.SelectionChanged += ModelSelectionChanged;
+            HookEditableModelCombo(IndexModelList);
             ZoomApiKeyBox.PasswordChanged += saveRouted;
             TranslationDisplayModeList.SelectionChanged += saveSelection;
             EnableCacheCheckBox.Checked += saveRouted;
@@ -1148,6 +1236,9 @@ namespace Assistant.UI
             SendCustomModelList.SelectionChanged += ModelSelectionChanged;
             HookEditableModelCombo(SendCustomModelList);
             SendCustomModelList.LostKeyboardFocus += EditableModelList_LostFocus;
+            SendIndexModelList.SelectionChanged += saveSelection;
+            SendIndexModelList.SelectionChanged += ModelSelectionChanged;
+            HookEditableModelCombo(SendIndexModelList);
             SendZoomApiKeyBox.PasswordChanged += saveRouted;
             SendPromptBox.TextChanged += saveText;
         }
@@ -1208,6 +1299,8 @@ namespace Assistant.UI
                 case "SendDeepSeek": combo = SendModelList; key = SendApiKeyBox.Password; endpoint = null; break;
                 case "SendDoubao": combo = SendDoubaoModelList; key = SendDoubaoApiKeyBox.Password; endpoint = null; break;
                 case "SendCustom": combo = SendCustomModelList; key = SendCustomApiKeyBox.Password; endpoint = SendCustomEndpointBox.Text; break;
+                case "Index": combo = IndexModelList; key = string.Empty; endpoint = TranslationController.IndexTranslateEndpoint; break;
+                case "SendIndex": combo = SendIndexModelList; key = string.Empty; endpoint = TranslationController.IndexTranslateEndpoint; break;
                 default: return;
             }
             _modelRefreshRequests[provider] = new ModelRefreshRequest
@@ -1263,7 +1356,8 @@ namespace Assistant.UI
             // Local servers (Ollama / LM Studio) work without an API key.
             bool localProvider = (provider == "Custom" || provider == "SendCustom")
                 && !string.IsNullOrWhiteSpace(request.Endpoint);
-            if (string.IsNullOrWhiteSpace(request.Key) && !localProvider)
+            bool indexProvider = provider == "Index" || provider == "SendIndex";
+            if (string.IsNullOrWhiteSpace(request.Key) && !localProvider && !indexProvider)
                 return;
             string dedupKey = provider + "|" + request.Endpoint;
             string loadedKey;
@@ -1288,8 +1382,11 @@ namespace Assistant.UI
                     {
                         // Merge the player's manually-added models into the
                         // fetched account list so they are not lost.
-                        HashSet<string> customStore = ReferenceEquals(combo, CustomModelList) ? _customChatModels : _customSendModels;
+                        HashSet<string> customStore = ReferenceEquals(combo, CustomModelList)
+                            ? _customChatModels
+                            : (ReferenceEquals(combo, SendCustomModelList) ? _customSendModels : null);
                         List<string> merged = new List<string>(snapshot);
+                        if (customStore != null)
                         foreach (string name in customStore)
                         {
                             bool exists = false;
@@ -1421,6 +1518,9 @@ namespace Assistant.UI
             Properties.Settings.Default.CustomApiKey = SanitizeKey(CustomApiKeyBox.Password);
             Properties.Settings.Default.CustomModel = (CustomModelList.Text ?? string.Empty).Trim();
             Properties.Settings.Default.CustomModels = string.Join(",", _customChatModels);
+            Properties.Settings.Default.IndexModel = string.IsNullOrWhiteSpace(IndexModelList.Text)
+                ? TranslationController.IndexDefaultModel
+                : IndexModelList.Text.Trim();
             Properties.Settings.Default.TranslationDisplayMode = TranslationDisplayModeList.SelectedIndex == 1 ? "replace" : "append";
             Properties.Settings.Default.EnableTranslationCache = EnableCacheCheckBox.IsChecked == true;
             Properties.Settings.Default.EnableFuzzyCacheMatch = FuzzyCacheCheckBox.IsChecked == true;
@@ -1462,6 +1562,9 @@ namespace Assistant.UI
             Properties.Settings.Default.SendCustomApiKey = SanitizeKey(SendCustomApiKeyBox.Password);
             Properties.Settings.Default.SendCustomModel = (SendCustomModelList.Text ?? string.Empty).Trim();
             Properties.Settings.Default.SendCustomModels = string.Join(",", _customSendModels);
+            Properties.Settings.Default.SendIndexModel = string.IsNullOrWhiteSpace(SendIndexModelList.Text)
+                ? TranslationController.IndexDefaultModel
+                : SendIndexModelList.Text.Trim();
             SetSendPromptSlot(_sendPresetIndex, SendPromptBox.Text);
             Properties.Settings.Default.SendTranslationPromptPresetIndex = _sendPresetIndex;
             // Keep the legacy single-value setting in sync as a fallback.
@@ -1494,6 +1597,7 @@ namespace Assistant.UI
             SelectCustomProvider(CustomProviderList, CustomEndpointBox, Properties.Settings.Default.CustomProviderName, Properties.Settings.Default.CustomEndpoint);
             CustomApiKeyBox.Password = Properties.Settings.Default.CustomApiKey;
             SelectCustomModel(CustomModelList, Properties.Settings.Default.CustomModel);
+            SelectCustomModel(IndexModelList, Properties.Settings.Default.IndexModel);
             TranslationDisplayModeList.SelectedIndex = Properties.Settings.Default.TranslationDisplayMode == "replace" ? 1 : 0;
             EnableCacheCheckBox.IsChecked = Properties.Settings.Default.EnableTranslationCache;
             FuzzyCacheCheckBox.IsChecked = Properties.Settings.Default.EnableFuzzyCacheMatch;
@@ -1514,6 +1618,7 @@ namespace Assistant.UI
             SelectCustomProvider(SendCustomProviderList, SendCustomEndpointBox, Properties.Settings.Default.SendCustomProviderName, Properties.Settings.Default.SendCustomEndpoint);
             SendCustomApiKeyBox.Password = Properties.Settings.Default.SendCustomApiKey;
             SelectCustomModel(SendCustomModelList, Properties.Settings.Default.SendCustomModel);
+            SelectCustomModel(SendIndexModelList, Properties.Settings.Default.SendIndexModel);
             _sendPresetIndex = ClampPreset(Properties.Settings.Default.SendTranslationPromptPresetIndex);
             CheckSendPreset(_sendPresetIndex);
             SendPromptBox.Text = GetSendPromptSlot(_sendPresetIndex);
@@ -1539,6 +1644,8 @@ namespace Assistant.UI
             ScheduleModelRefresh("SendDeepSeek");
             ScheduleModelRefresh("SendDoubao");
             ScheduleModelRefresh("SendCustom");
+            ScheduleModelRefresh("Index");
+            ScheduleModelRefresh("SendIndex");
             RefreshSpecialNouns();
         }
 
@@ -2255,6 +2362,8 @@ namespace Assistant.UI
             else if (combo == SendModelList) provider = "发送(DeepSeek)";
             else if (combo == SendDoubaoModelList) provider = "发送(豆包)";
             else if (combo == SendCustomModelList) provider = "发送(自定义)";
+            else if (combo == IndexModelList) provider = "Index";
+            else if (combo == SendIndexModelList) provider = "发送(Index)";
             else provider = "未知";
 
             TranslationController.LogEvent("翻译", "已切换" + provider + "翻译模型：" + (combo.SelectedItem ?? string.Empty));
@@ -2366,6 +2475,8 @@ namespace Assistant.UI
                 return 4;
             if (string.Equals(provider, "Zoom", StringComparison.OrdinalIgnoreCase))
                 return 5;
+            if (string.Equals(provider, "Index", StringComparison.OrdinalIgnoreCase))
+                return 6;
             return 0;
         }
 
@@ -2384,6 +2495,8 @@ namespace Assistant.UI
                 return "Custom";
             if (index == 5)
                 return "Zoom";
+            if (index == 6)
+                return "Index";
             return "Google";
         }
 
@@ -2436,14 +2549,15 @@ namespace Assistant.UI
             bool doubao = index == 3;
             bool custom = index == 4;
             bool zoom = index == 5;
+            bool indexProvider = index == 6;
             bool google = index == 0 || index == -1;
 
             GoogleSourceRow.Visibility = ToVisibility(google);
             DeepSeekApiKeyRow.Visibility = ToVisibility(deepSeek);
             DeepSeekModelRow.Visibility = ToVisibility(deepSeek);
             DeepSeekSpeedRow.Visibility = ToVisibility(deepSeek);
-            AIContextRow.Visibility = ToVisibility(deepSeek || doubao || custom);
-            TranslationPromptRow.Visibility = ToVisibility(deepSeek || doubao || custom);
+            AIContextRow.Visibility = ToVisibility(deepSeek || doubao || custom || indexProvider);
+            TranslationPromptRow.Visibility = ToVisibility(deepSeek || doubao || custom || indexProvider);
             DeepLApiKeyRow.Visibility = ToVisibility(deepL);
             DoubaoApiKeyRow.Visibility = ToVisibility(doubao);
             DoubaoModelRow.Visibility = ToVisibility(doubao);
@@ -2451,8 +2565,9 @@ namespace Assistant.UI
             CustomProviderRow.Visibility = ToVisibility(custom);
             CustomApiKeyRow.Visibility = ToVisibility(custom);
             CustomModelRow.Visibility = ToVisibility(custom);
+            IndexModelRow.Visibility = ToVisibility(indexProvider);
             ZoomApiKeyRow.Visibility = ToVisibility(zoom);
-            TranslationStyleRow.Visibility = ToVisibility(deepSeek || doubao || custom);
+            TranslationStyleRow.Visibility = ToVisibility(deepSeek || doubao || custom || indexProvider);
             UpdateContextTokenHint();
         }
 
@@ -2516,6 +2631,7 @@ namespace Assistant.UI
             if (index == 1) model = DeepSeekModelList.Text;
             else if (index == 3) model = DoubaoModelList.Text;
             else if (index == 4) model = CustomModelList.Text;
+            else if (index == 6) model = IndexModelList.Text;
             int limit = TranslationController.GetModelContextTokenLimit(model);
             AIContextTokensLimitHint.Text = limit > 0
                 ? string.Format(Strings.AIContextModelLimit, limit.ToString("N0", CultureInfo.InvariantCulture))
@@ -2534,11 +2650,12 @@ namespace Assistant.UI
             bool doubao = index == 3;
             bool custom = index == 4;
             bool zoom = index == 5;
+            bool indexProvider = index == 6;
 
             SendApiKeyRow.Visibility = ToVisibility(deepSeek);
             SendModelRow.Visibility = ToVisibility(deepSeek);
             SendSpeedRow.Visibility = ToVisibility(deepSeek);
-            SendPromptRow.Visibility = ToVisibility(deepSeek || doubao || custom);
+            SendPromptRow.Visibility = ToVisibility(deepSeek || doubao || custom || indexProvider);
             SendDeepLApiKeyRow.Visibility = ToVisibility(deepL);
             SendDoubaoApiKeyRow.Visibility = ToVisibility(doubao);
             SendDoubaoModelRow.Visibility = ToVisibility(doubao);
@@ -2546,6 +2663,7 @@ namespace Assistant.UI
             SendCustomProviderRow.Visibility = ToVisibility(custom);
             SendCustomApiKeyRow.Visibility = ToVisibility(custom);
             SendCustomModelRow.Visibility = ToVisibility(custom);
+            SendIndexModelRow.Visibility = ToVisibility(indexProvider);
             SendZoomApiKeyRow.Visibility = ToVisibility(zoom);
         }
 
@@ -2632,6 +2750,7 @@ namespace Assistant.UI
                 SendCustomProviderRow.Visibility = Visibility.Collapsed;
                 SendCustomApiKeyRow.Visibility = Visibility.Collapsed;
                 SendCustomModelRow.Visibility = Visibility.Collapsed;
+                SendIndexModelRow.Visibility = Visibility.Collapsed;
                 SendZoomApiKeyRow.Visibility = Visibility.Collapsed;
             }
         }

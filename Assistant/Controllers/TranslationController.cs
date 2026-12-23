@@ -50,6 +50,20 @@ namespace Assistant.Controllers
         private const string DeepLProApiUrl = "https://api.deepl.com/v2/translate";
         private const string DoubaoChatUrl = "https://ark.cn-beijing.volces.com/api/v3/chat/completions";
         private const string ZoomTranslatorUrl = "https://api.zoom.us/v2/aiservices/translator/translate";
+        public const string IndexTranslateEndpoint = "https://index-translate.bilibili.com/v1";
+        public const string IndexDefaultModel = "Index-Translate-35B-A3B";
+
+        /// <summary>Text models of the Bilibili Index-Translate service shown initially.</summary>
+        public static readonly string[] IndexDefaultModels = new[]
+        {
+            "Index-Translate-35B-A3B",
+            "Index-Translate-9B",
+            "Index-Translate-2B",
+            "Index-Nailong-9B",
+            "Index-Nailong-2B",
+            "Index-Homura-9B",
+            "Index-Homura-2B"
+        };
 
         static TranslationController()
         {
@@ -858,10 +872,7 @@ namespace Assistant.Controllers
             "qwen-flash",
             "qwen-max",
             "doubao-seed-2.0-lite",
-            "doubao-seed-2.0-pro",
-            "Index-Translate-35B-A3B",
-            "Index-Translate-9B",
-            "Index-Translate-2B"
+            "doubao-seed-2.0-pro"
         };
 
         /// <summary>
@@ -950,7 +961,6 @@ namespace Assistant.Controllers
             new AiProviderPreset("Bailing"),
             new AiProviderPreset("Baseten"),
             new AiProviderPreset("Berget.AI"),
-            new AiProviderPreset("Bilibili Index-Translate", "https://index-translate.bilibili.com/v1", "none", "Index-Translate-35B-A3B"),
             new AiProviderPreset("Blue Claw"),
             new AiProviderPreset("Cerebras", "https://api.cerebras.ai/v1"),
             new AiProviderPreset("Charm Hyper"),
@@ -1203,6 +1213,9 @@ namespace Assistant.Controllers
                 result = TranslateWithDoubao(workText, targetLanguage, sourceLanguage, apiKey, model, prompt, style);
             else if (string.Equals(provider, "Custom", StringComparison.OrdinalIgnoreCase))
                 result = TranslateWithCustom(workText, targetLanguage, sourceLanguage, apiKey, endpoint, model, prompt, style);
+            else if (string.Equals(provider, "Index", StringComparison.OrdinalIgnoreCase))
+                result = TranslateWithCustom(workText, targetLanguage, sourceLanguage, string.Empty, IndexTranslateEndpoint,
+                    string.IsNullOrWhiteSpace(model) ? IndexDefaultModel : model, prompt, style);
             else if (string.Equals(provider, "Zoom", StringComparison.OrdinalIgnoreCase))
                 result = TranslateWithZoom(workText, targetLanguage, sourceLanguage, apiKey);
             else
@@ -1695,6 +1708,12 @@ namespace Assistant.Controllers
                         auth = "query"; // Gemini: key goes in the query string
                 }
             }
+            else if (string.Equals(provider, "Index", StringComparison.OrdinalIgnoreCase))
+            {
+                // Bilibili Index-Translate: public free endpoint, no API key.
+                url = IndexTranslateEndpoint + "/models";
+                auth = "none";
+            }
             else
                 return null;
             if (string.IsNullOrWhiteSpace(apiKey) && !string.Equals(auth, "none", StringComparison.OrdinalIgnoreCase))
@@ -1725,13 +1744,19 @@ namespace Assistant.Controllers
             Dictionary<string, object> parsed = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(responseJson);
             if (parsed != null && parsed.ContainsKey("data") && parsed["data"] is ArrayList entries)
             {
+                bool indexProvider = string.Equals(provider, "Index", StringComparison.OrdinalIgnoreCase);
                 foreach (object entry in entries)
                 {
                     if (entry is Dictionary<string, object> item && item.ContainsKey("id") && item["id"] is string id
                         && !string.IsNullOrWhiteSpace(id))
                     {
-                        models.Add(id);
                         RecordModelContextInfo(item, id);
+                        // Echo models are speech-only (/api/echo/...) and cannot
+                        // be used through chat/completions - keep them out of
+                        // the selectable text-translation model list.
+                        if (indexProvider && id.IndexOf("Echo", StringComparison.OrdinalIgnoreCase) >= 0)
+                            continue;
+                        models.Add(id);
                     }
                 }
             }

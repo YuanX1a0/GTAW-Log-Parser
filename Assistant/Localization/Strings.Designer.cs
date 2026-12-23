@@ -1470,6 +1470,12 @@ namespace Assistant.Localization {
             }
         }
 
+        internal static string TranslationProviderIndex {
+            get {
+                return ResourceManager.GetString("TranslationProviderIndex", resourceCulture);
+            }
+        }
+
         internal static string TranslationProviderDoubaoCloud {
             get {
                 return ResourceManager.GetString("TranslationProviderDoubaoCloud", resourceCulture);

@@ -349,6 +349,11 @@ namespace Assistant.Controllers
                 apiKey = Properties.Settings.Default.SendCustomApiKey;
                 model = Properties.Settings.Default.SendCustomModel;
             }
+            else if (string.Equals(provider, "Index", StringComparison.OrdinalIgnoreCase))
+            {
+                apiKey = string.Empty;
+                model = Properties.Settings.Default.SendIndexModel;
+            }
             else if (string.Equals(provider, "Zoom", StringComparison.OrdinalIgnoreCase))
             {
                 // Zoom needs only a bearer token; no model is required
@@ -382,6 +387,12 @@ namespace Assistant.Controllers
 
             if (!string.IsNullOrEmpty(prefix) && !string.IsNullOrEmpty(translated))
                 translated = prefix + translated;
+
+            // Feed the original message (without the prefix) into the recent-chat
+            // context so later send/chat translations can reference it for context.
+            if (!string.IsNullOrWhiteSpace(body) && !string.IsNullOrWhiteSpace(translated))
+                TranslationController.PushChatContext(body);
+
             return translated;
         }
 

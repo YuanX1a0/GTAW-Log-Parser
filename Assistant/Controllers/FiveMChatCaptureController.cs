@@ -405,6 +405,11 @@ namespace Assistant.Controllers
                 apiKey = Properties.Settings.Default.CustomApiKey;
                 model = Properties.Settings.Default.CustomModel;
             }
+            else if (string.Equals(provider, "Index", StringComparison.OrdinalIgnoreCase))
+            {
+                apiKey = string.Empty;
+                model = Properties.Settings.Default.IndexModel;
+            }
             else if (string.Equals(provider, "Zoom", StringComparison.OrdinalIgnoreCase))
             {
                 // Zoom needs only a bearer token; no model is required

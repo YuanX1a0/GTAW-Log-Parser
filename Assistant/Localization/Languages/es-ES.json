@@ -135,6 +135,7 @@
   "SendCustomApiKey": "Clave API del traductor:",
   "SendCustomModel": "Modelo del traductor:",
   "TranslationProviderZoom": "Zoom",
+  "TranslationProviderIndex": "Index Translate (Bilibili)",
   "ZoomApiKey": "Clave API de Zoom:",
   "SendZoomApiKey": "Clave API de Zoom del traductor:",
   "TranslationProviderDoubaoCloud": "Doubao Cloud",

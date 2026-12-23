@@ -424,6 +424,14 @@
                             <ComboBox x:Name="CustomModelList" IsEditable="True" VerticalAlignment="Center" HorizontalAlignment="Stretch"/>
                         </DockPanel>
                     </Grid>
+                    <Grid x:Name="IndexModelRow" Margin="0,6,0,0" Visibility="Collapsed">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="170"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <Label x:Name="IndexModelLabel" Grid.Column="0" VerticalAlignment="Center"/>
+                        <ComboBox x:Name="IndexModelList" Grid.Column="1" IsEditable="True" VerticalAlignment="Center" HorizontalAlignment="Left" Width="280"/>
+                    </Grid>
                     <Grid x:Name="ZoomApiKeyRow" Margin="0,6,0,0">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="170"/>
@@ -600,6 +608,14 @@
                             <Button x:Name="SendCustomModelAddButton" DockPanel.Dock="Right" Width="60" Height="26" Margin="6,0,0,0" Content="+" Click="SendCustomModelAddButton_Click"/>
                             <ComboBox x:Name="SendCustomModelList" IsEditable="True" VerticalAlignment="Center" HorizontalAlignment="Stretch"/>
                         </DockPanel>
+                    </Grid>
+                    <Grid x:Name="SendIndexModelRow" Margin="0,6,0,0" Visibility="Collapsed">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="170"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <Label x:Name="SendIndexModelLabel" Grid.Column="0" VerticalAlignment="Center"/>
+                        <ComboBox x:Name="SendIndexModelList" Grid.Column="1" IsEditable="True" VerticalAlignment="Center" HorizontalAlignment="Left" Width="280"/>
                     </Grid>
                     <Grid x:Name="SendZoomApiKeyRow" Margin="0,6,0,0">
                         <Grid.ColumnDefinitions>
