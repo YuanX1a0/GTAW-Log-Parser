@@ -1911,9 +1911,14 @@ namespace Assistant.Controllers
             // Bailian compatible-mode (dashscope) rejects the system role, so
             // send its merged form directly to avoid one failed round-trip.
             bool noSystem = url.IndexOf("dashscope.aliyuncs.com", StringComparison.OrdinalIgnoreCase) >= 0;
+            // Index-Translate is trained to answer directly; without
+            // enable_thinking=false some prompts make it emit a long chain of
+            // thought in place of the translation. The official call_api.py
+            // sends this switch on every request.
+            bool disableThinking = IsKeylessEndpoint(url);
             string payload = noSystem
-                ? BuildNoSystemChatPayload(model, systemPrompt, protectedText)
-                : BuildChatPayload(model, systemPrompt, protectedText);
+                ? BuildNoSystemChatPayload(model, systemPrompt, protectedText, disableThinking)
+                : BuildChatPayload(model, systemPrompt, protectedText, disableThinking);
 
             string responseJson;
             try
@@ -1927,7 +1932,7 @@ namespace Assistant.Controllers
                 {
                     // Unknown provider that also rejects the system role -
                     // retry once with the prompt merged into the user message.
-                    responseJson = SendChatRequestBody(url, BuildNoSystemChatPayload(model, systemPrompt, protectedText), apiKey);
+                    responseJson = SendChatRequestBody(url, BuildNoSystemChatPayload(model, systemPrompt, protectedText, disableThinking), apiKey);
                 }
                 else
                 {
@@ -1949,9 +1954,9 @@ namespace Assistant.Controllers
         /// Builds a chat-completions JSON body with the instructions in the
         /// system role (supported by DeepSeek, Doubao and most gateways).
         /// </summary>
-        private static string BuildChatPayload(string model, string systemPrompt, string protectedText)
+        private static string BuildChatPayload(string model, string systemPrompt, string protectedText, bool disableThinking = false)
         {
-            return new JavaScriptSerializer().Serialize(new Dictionary<string, object>
+            Dictionary<string, object> payload = new Dictionary<string, object>
             {
                 { "model", model },
                 { "messages", new object[]
@@ -1963,7 +1968,10 @@ namespace Assistant.Controllers
                 { "temperature", 0.3 },
                 { "stream", false },
                 { "max_tokens", ComputeMaxTokens(protectedText) }
-            });
+            };
+            if (disableThinking)
+                payload["chat_template_kwargs"] = new Dictionary<string, object> { { "enable_thinking", false } };
+            return new JavaScriptSerializer().Serialize(payload);
         }
 
         /// <summary>
@@ -1972,12 +1980,12 @@ namespace Assistant.Controllers
         /// user message with explicit markers so the model never translates
         /// the instructions along with the actual text.
         /// </summary>
-        private static string BuildNoSystemChatPayload(string model, string systemPrompt, string protectedText)
+        private static string BuildNoSystemChatPayload(string model, string systemPrompt, string protectedText, bool disableThinking = false)
         {
             string mergedContent = "<instructions>\n" + systemPrompt
                 + "\n</instructions>\n\n<text>\n" + protectedText
                 + "\n</text>\n\nOutput ONLY the translation of the <text> content. Never repeat, explain or translate the <instructions>.";
-            return new JavaScriptSerializer().Serialize(new Dictionary<string, object>
+            Dictionary<string, object> payload = new Dictionary<string, object>
             {
                 { "model", model },
                 { "messages", new object[]
@@ -1988,7 +1996,10 @@ namespace Assistant.Controllers
                 { "temperature", 0.3 },
                 { "stream", false },
                 { "max_tokens", ComputeMaxTokens(protectedText) }
-            });
+            };
+            if (disableThinking)
+                payload["chat_template_kwargs"] = new Dictionary<string, object> { { "enable_thinking", false } };
+            return new JavaScriptSerializer().Serialize(payload);
         }
 
         /// <summary>
